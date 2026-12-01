@@ -1,0 +1,258 @@
+/// <reference path="../pb_data/types.d.ts" />
+migrate((app) => {
+    // --- 1. CREAR PRODUCTOS ---
+    var productos = [
+        { nombre: "Tomate", precio_kilo: 100, vida_util_dias: 3 },
+        { nombre: "Plátano", precio_kilo: 50, vida_util_dias: 5 },
+        { nombre: "Yuca", precio_kilo: 80, vida_util_dias: 10 },
+        { nombre: "Mango", precio_kilo: 120, vida_util_dias: 30 }
+    ];
+    var prodRecords = {};
+    productos.forEach(function(p) {
+        var col = app.findCollectionByNameOrId("productos");
+        var record = new Record(col);
+        record.set("nombre", p.nombre);
+        record.set("precio_kilo", p.precio_kilo);
+        record.set("vida_util_dias", p.vida_util_dias);
+        app.save(record);
+        prodRecords[p.nombre] = record.id;
+    });
+
+    // --- 2. CREAR PUNTOS DE VENTA ---
+    var puntos = ["Central", "Norte", "Sur"];
+    var puntoRecords = {};
+    puntos.forEach(function(p) {
+        var col = app.findCollectionByNameOrId("puntos_venta");
+        var record = new Record(col);
+        record.set("nombre", p);
+        app.save(record);
+        puntoRecords[p] = record.id;
+    });
+
+    // --- 3. CREAR PRODUCTORES ---
+    var productores = [
+        { nombre: "Juan Pérez", telefono: "11111111" }, // P1
+        { nombre: "María López", telefono: "22222222" }, // P2
+        { nombre: "Carlos Ruiz", telefono: "33333333" }, // P3 (Pagos completos)
+        { nombre: "Ana Gómez", telefono: "44444444" },  // P4 (Pagos parciales)
+        { nombre: "Luis Díaz", telefono: "55555555" },  // P5
+        { nombre: "Elena Torres", telefono: "66666666" } // P6 (Sin lotes)
+    ];
+    var produtoresRecords = [];
+    productores.forEach(function(p, index) {
+        var col = app.findCollectionByNameOrId("productores");
+        var record = new Record(col);
+        record.set("codigo", "PROD-" + (index + 1).toString().padStart(3, "0"));
+        record.set("nombre", p.nombre);
+        record.set("telefono", p.telefono);
+        app.save(record);
+        produtoresRecords.push(record.id);
+    });
+
+    // --- 4. CREAR LOTES Y EVENTOS ---
+    // Helper para crear lotes y sus eventos
+    function crearLote(data, eventos) {
+        var col = app.findCollectionByNameOrId("lotes");
+        var lote = new Record(col);
+        for (var key in data) { lote.set(key, data[key]); }
+        app.save(lote);
+
+        // Crear eventos manualmente (las migraciones no disparan los hooks)
+        eventos.forEach(function(ev) {
+            var evCol = app.findCollectionByNameOrId("eventos");
+            var evento = new Record(evCol);
+            evento.set("lote", lote.id);
+            evento.set("estado_anterior", ev.anterior || null);
+            evento.set("estado_nuevo", ev.nuevo);
+            evento.set("fecha", ev.fecha.toISOString());
+            if (ev.detalle) evento.set("detalle", ev.detalle);
+            app.save(evento);
+        });
+        return lote;
+    }
+
+    var hoy = new Date();
+    
+    // Lote 1: Anunciado (Tomate) - P1
+    crearLote({
+        codigo: "LOTE-001", productor: produtoresRecords[0], producto: prodRecords["Tomate"],
+        cantidad_estimada: 50, fecha_prevista: hoy.toISOString(), estado: "anunciado"
+    }, [{ nuevo: "anunciado", fecha: hoy }]);
+
+    // Lote 2: Recibido (Plátano) - P1
+    var hace1dia = new Date(); hace1dia.setDate(hoy.getDate() - 1);
+    crearLote({
+        codigo: "LOTE-002", productor: produtoresRecords[0], producto: prodRecords["Plátano"],
+        cantidad_estimada: 40, fecha_prevista: hace1dia.toISOString(), estado: "recibido",
+        peso_bruto: 40, peso_recipiente: 5, fecha_recepcion: hoy.toISOString()
+    }, [
+        { nuevo: "anunciado", fecha: hace1dia },
+        { anterior: "anunciado", nuevo: "recibido", fecha: hoy }
+    ]);
+
+    // Lote 3: En Control (Yuca) - P2
+    crearLote({
+        codigo: "LOTE-003", productor: produtoresRecords[1], producto: prodRecords["Yuca"],
+        cantidad_estimada: 100, fecha_prevista: hace1dia.toISOString(), estado: "en_control",
+        peso_bruto: 100, peso_recipiente: 10, fecha_recepcion: hoy.toISOString()
+    }, [
+        { nuevo: "anunciado", fecha: hace1dia },
+        { anterior: "anunciado", nuevo: "recibido", fecha: hoy },
+        { anterior: "recibido", nuevo: "en_control", fecha: hoy }
+    ]);
+
+    // Lote 4: Cancelado (Mango) - P2
+    crearLote({
+        codigo: "LOTE-004", productor: produtoresRecords[1], producto: prodRecords["Mango"],
+        cantidad_estimada: 20, fecha_prevista: hace1dia.toISOString(), estado: "cancelado"
+    }, [
+        { nuevo: "anunciado", fecha: hace1dia },
+        { anterior: "anunciado", nuevo: "cancelado", fecha: hoy }
+    ]);
+
+    // Lote 5: Rechazado (Tomate) - P3
+    crearLote({
+        codigo: "LOTE-005", productor: produtoresRecords[2], producto: prodRecords["Tomate"],
+        cantidad_estimada: 30, fecha_prevista: hace1dia.toISOString(), estado: "rechazado",
+        peso_bruto: 30, peso_recipiente: 2, fecha_recepcion: hoy.toISOString(),
+        motivo_rechazo: "Producto en mal estado"
+    }, [
+        { nuevo: "anunciado", fecha: hace1dia },
+        { anterior: "anunciado", nuevo: "recibido", fecha: hoy },
+        { anterior: "recibido", nuevo: "en_control", fecha: hoy },
+        { anterior: "en_control", nuevo: "rechazado", fecha: hoy, detalle: "Producto en mal estado" }
+    ]);
+
+    // Lote 6: Aceptado A (Tomate) - P3 (Para pruebas de FIFO y pagos completos)
+    // Vence en 3 días (hoy + 3)
+    var lote6 = crearLote({
+        codigo: "LOTE-006", productor: produtoresRecords[2], producto: prodRecords["Tomate"],
+        cantidad_estimada: 50, fecha_prevista: hace1dia.toISOString(), estado: "aceptado",
+        peso_bruto: 50, peso_recipiente: 5, fecha_recepcion: hoy.toISOString(),
+        calidad: "A", precio_kilo: 100
+    }, [
+        { nuevo: "anunciado", fecha: hace1dia },
+        { anterior: "anunciado", nuevo: "recibido", fecha: hoy },
+        { anterior: "recibido", nuevo: "en_control", fecha: hoy },
+        { anterior: "en_control", nuevo: "aceptado", fecha: hoy }
+    ]);
+
+    // Lote 7: Aceptado B (Tomate) - P3 (FIFO: Este vence ANTES que el Lote 6)
+    // Vence en 2 días (hoy + 2) -> Modificamos fecha de recepción
+    var hace2dias = new Date(); hace2dias.setDate(hoy.getDate() - 2);
+    var lote7 = crearLote({
+        codigo: "LOTE-007", productor: produtoresRecords[2], producto: prodRecords["Tomate"],
+        cantidad_estimada: 40, fecha_prevista: hace2dias.toISOString(), estado: "aceptado",
+        peso_bruto: 40, peso_recipiente: 5, fecha_recepcion: hace2dias.toISOString(), // Recibido hace 2 días -> vence en 1 día
+        calidad: "B", precio_kilo: 100
+    }, [
+        { nuevo: "anunciado", fecha: hace2dias },
+        { anterior: "anunciado", nuevo: "recibido", fecha: hace2dias },
+        { anterior: "recibido", nuevo: "en_control", fecha: hace2dias },
+        { anterior: "en_control", nuevo: "aceptado", fecha: hace2dias }
+    ]);
+
+    // Lote 8: Aceptado C (Plátano) - P4 (Lote VENCIDO)
+    var hace10dias = new Date(); hace10dias.setDate(hoy.getDate() - 10);
+    var lote8 = crearLote({
+        codigo: "LOTE-008", productor: produtoresRecords[3], producto: prodRecords["Plátano"],
+        cantidad_estimada: 60, fecha_prevista: hace10dias.toISOString(), estado: "aceptado",
+        peso_bruto: 60, peso_recipiente: 10, fecha_recepcion: hace10dias.toISOString(), // Vence en 5 días, por lo que ya expiró
+        calidad: "C", precio_kilo: 50
+    }, [
+        { nuevo: "anunciado", fecha: hace10dias },
+        { anterior: "anunciado", nuevo: "recibido", fecha: hace10dias },
+        { anterior: "recibido", nuevo: "en_control", fecha: hace10dias },
+        { anterior: "en_control", nuevo: "aceptado", fecha: hace10dias }
+    ]);
+
+    // Lote 9: Aceptado A (Yuca) - P4 (Con Despachos Parciales)
+    var lote9 = crearLote({
+        codigo: "LOTE-009", productor: produtoresRecords[3], producto: prodRecords["Yuca"],
+        cantidad_estimada: 80, fecha_prevista: hace1dia.toISOString(), estado: "aceptado",
+        peso_bruto: 80, peso_recipiente: 10, fecha_recepcion: hoy.toISOString(),
+        calidad: "A", precio_kilo: 80
+    }, [
+        { nuevo: "anunciado", fecha: hace1dia },
+        { anterior: "anunciado", nuevo: "recibido", fecha: hoy },
+        { anterior: "recibido", nuevo: "en_control", fecha: hoy },
+        { anterior: "en_control", nuevo: "aceptado", fecha: hoy }
+    ]);
+
+    // Lote 10: Aceptado B (Mango) - P5
+    var lote10 = crearLote({
+        codigo: "LOTE-010", productor: produtoresRecords[4], producto: prodRecords["Mango"],
+        cantidad_estimada: 100, fecha_prevista: hace1dia.toISOString(), estado: "aceptado",
+        peso_bruto: 100, peso_recipiente: 20, fecha_recepcion: hoy.toISOString(),
+        calidad: "B", precio_kilo: 120
+    }, [
+        { nuevo: "anunciado", fecha: hace1dia },
+        { anterior: "anunciado", nuevo: "recibido", fecha: hoy },
+        { anterior: "recibido", nuevo: "en_control", fecha: hoy },
+        { anterior: "en_control", nuevo: "aceptado", fecha: hoy }
+    ]);
+
+    // Lote 11: Aceptado A (Yuca) - P5
+    var lote11 = crearLote({
+        codigo: "LOTE-011", productor: produtoresRecords[4], producto: prodRecords["Yuca"],
+        cantidad_estimada: 50, fecha_prevista: hace1dia.toISOString(), estado: "aceptado",
+        peso_bruto: 50, peso_recipiente: 10, fecha_recepcion: hoy.toISOString(),
+        calidad: "A", precio_kilo: 80
+    }, [
+        { nuevo: "anunciado", fecha: hace1dia },
+        { anterior: "anunciado", nuevo: "recibido", fecha: hoy },
+        { anterior: "recibido", nuevo: "en_control", fecha: hoy },
+        { anterior: "en_control", nuevo: "aceptado", fecha: hoy }
+    ]);
+
+    // Lote 12: Anunciado (Mango) - P1
+    crearLote({
+        codigo: "LOTE-012", productor: produtoresRecords[0], producto: prodRecords["Mango"],
+        cantidad_estimada: 15, fecha_prevista: hoy.toISOString(), estado: "anunciado"
+    }, [{ nuevo: "anunciado", fecha: hoy }]);
+
+    // --- 5. CREAR DESPACHOS ---
+    function crearDespacho(loteId, puntoId, cantidad, fecha) {
+        var col = app.findCollectionByNameOrId("despachos");
+        var record = new Record(col);
+        record.set("lote", loteId);
+        record.set("punto_venta", puntoId);
+        record.set("cantidad_kg", cantidad);
+        record.set("fecha", fecha.toISOString());
+        app.save(record);
+    }
+
+    crearDespacho(lote9.id, puntoRecords["Central"], 10, hoy);
+    crearDespacho(lote9.id, puntoRecords["Norte"], 15, hoy);
+    crearDespacho(lote10.id, puntoRecords["Sur"], 20, hoy);
+
+    // --- 6. CREAR PAGOS ---
+    function crearPago(productorId, monto, fecha) {
+        var col = app.findCollectionByNameOrId("pagos");
+        var record = new Record(col);
+        record.set("productor", productorId);
+        record.set("monto", monto);
+        record.set("fecha", fecha.toISOString());
+        app.save(record);
+    }
+
+    // P3 (Carlos): Lote 6 (neto 45, calidad A -> $4500) + Lote 7 (neto 35, calidad B -> 35*100*0.7 = $2450). Total = $6950.
+    // Pagamos exacto para dejar saldo cero.
+    crearPago(produtoresRecords[2], 6950, hoy);
+
+    // P4 (Ana): Lote 8 (rechazado/vencido no paga). Lote 9 (neto 70, calidad A -> 70*80 = $5600).
+    // Pagamos parcial: $2000. Saldo pendiente: $3600.
+    crearPago(produtoresRecords[3], 2000, hoy);
+
+}, (app) => {
+    // Rollback: Eliminar todo lo creado
+    // En PocketBase v0.23+ se puede hacer de forma genérica o simplemente dejando que el usuario borre la DB.
+    // Para simplificar, borramos en orden inverso (aunque las reglas de FK lo protegen, las migraciones se saltan las reglas).
+    var collections = ["eventos", "despachos", "pagos", "lotes", "productores", "puntos_venta", "productos"];
+    collections.forEach(function(colName) {
+        try {
+            var records = app.findAllRecords(colName);
+            records.forEach(function(r) { app.delete(r); });
+        } catch(e) {}
+    });
+});
